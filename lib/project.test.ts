@@ -109,6 +109,7 @@ describe("isProject", () => {
     { id: null }, { name: 1 }, { x: Infinity }, { x: "0" }, { y: NaN },
     { w: 0 }, { w: -1 }, { w: Infinity }, { w: "100" }, { w: null },
     { h: 0 }, { h: -1 }, { h: NaN }, { h: "100" }, { h: null }, { note: false },
+    { length: 0 }, { length: -1 }, { length: Infinity }, { length: "1784" }, { length: null },
   ])("rejects invalid frame fields %# %o", (patch) => {
     const value = doc();
     expect(isProject({ ...value, frames: [{ ...value.frames[0], ...patch }] })).toBe(false);
@@ -128,9 +129,33 @@ describe("isProject", () => {
     const value = doc();
     expect(isProject({ ...value, frames: [{ ...value.frames[0], w: 0.5, h: 800, note: "" }] })).toBe(true);
   });
+
+  it("accepts a screen that runs longer than its device", () => {
+    const value = doc();
+    expect(isProject({ ...value, frames: [{ ...value.frames[0], length: 1784 }] })).toBe(true);
+  });
+
+  it.each(["size", "size2", "radiusTop", "radiusBottom", "value"])("rejects non-numeric %s before importing a project", async (field) => {
+    for (const invalid of [null, "wide", {}, [], NaN, Infinity, -Infinity]) {
+      const value = withItem({ [field]: invalid });
+      expect(isProject(value)).toBe(false);
+      await expect(readProject(new File([JSON.stringify(value)], "invalid.json"))).resolves.toBeNull();
+    }
+    for (const valid of [undefined, 0, 12.5, 64]) {
+      expect(isProject(withItem({ [field]: valid }))).toBe(true);
+    }
+  });
 });
 
 describe("projectFileName", () => {
+  it("leaves out control characters, and keeps a very long title to a length a file system takes", () => {
+    expect(projectFileName({ ...doc(), title: "a\u0001b\u007fc" })).toBe("m3e-canvas a b c.json");
+    const long = projectFileName({ ...doc(), title: "x".repeat(300) });
+    expect(long.length).toBeLessThanOrEqual("m3e-canvas ".length + 120 + ".json".length);
+    expect(long.endsWith(".json")).toBe(true);
+    expect(projectFileName({ ...doc(), title: "Notes. . " })).toBe("m3e-canvas Notes.json");
+  });
+
   it.each([
     ["", "m3e-canvas.json"], [" \t\n ", "m3e-canvas.json"],
     ['\\/:*?"<>|', "m3e-canvas.json"],
@@ -139,6 +164,13 @@ describe("projectFileName", () => {
     ["設計 한국어 🎨.v2", "m3e-canvas 設計 한국어 🎨.v2.json"],
   ])("sanitizes %j to %j", (title, expected) => {
     expect(projectFileName({ ...doc(), title })).toBe(expected);
+  });
+
+  it("falls back to the plain name for a legacy document with no title", () => {
+    // isProject accepts minimal legacy files without a title; saving one must not crash on trim.
+    const legacy = { groups: [], frames: [{ id: "f", name: "Home", x: 0, y: 0 }] } as unknown as Doc;
+    expect(isProject(legacy)).toBe(true);
+    expect(projectFileName(legacy)).toBe("m3e-canvas.json");
   });
 });
 
@@ -173,6 +205,38 @@ describe("readProject", () => {
     for (const value of [null, 0, 1, "true", "false", {}, []]) {
       expect(isProject(withItem({ kind: "navRail", [field]: value }))).toBe(false);
     }
+  });
+
+  it.each([undefined, false, true])("accepts optional extended FAB scroll-collapse boolean %s", (collapseOnScroll) => {
+    expect(isProject(withItem({ kind: "extendedFab", collapseOnScroll }))).toBe(true);
+  });
+
+  it.each([null, 0, 1, "true", "false", {}, []])("rejects non-boolean extended FAB scroll-collapse value %j", (collapseOnScroll) => {
+    expect(isProject(withItem({ kind: "extendedFab", collapseOnScroll }))).toBe(false);
+  });
+
+  it.each([undefined, false, true])("preserves optional navigation bar scroll hiding %s in project files", async (hideOnScroll) => {
+    const value = withItem({ kind: "bottomNav", hideOnScroll });
+    expect(isProject(value)).toBe(true);
+    await expect(readProject(new File([JSON.stringify(value)], "navigation.json"))).resolves.toEqual(JSON.parse(JSON.stringify(value)));
+  });
+
+  it.each([null, 0, 1, "true", "false", {}, []])("rejects non-boolean navigation bar scroll hiding %j", (hideOnScroll) => {
+    expect(isProject(withItem({ kind: "bottomNav", hideOnScroll }))).toBe(false);
+  });
+
+  it.each([
+    { layout: "scroll", inline: true },
+    { layout: "input", clock24: true },
+    { layout: "dial", horizontal: true, clock24: false },
+  ])("preserves the time picker's options %j in project files", async (options) => {
+    const value = withItem({ kind: "timePicker", ...options });
+    expect(isProject(value)).toBe(true);
+    await expect(readProject(new File([JSON.stringify(value)], "time.json"))).resolves.toEqual(value);
+  });
+
+  it.each(["clock24", "inline", "horizontal"])("rejects a non-boolean time picker %s", (field) => {
+    expect(isProject(withItem({ kind: "timePicker", [field]: "yes" }))).toBe(false);
   });
 
   it.each([undefined, 2, 4, 8, 16])("preserves progress thickness %s in project files", async (trackThickness) => {

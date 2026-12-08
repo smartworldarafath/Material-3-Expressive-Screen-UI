@@ -71,6 +71,16 @@ describe("shareable", () => {
 });
 
 describe("shareLink and readShareHash", () => {
+  it("preserves navigation bar scroll hiding through compressed and plain share links", async () => {
+    const value = doc();
+    value.groups[0].items = [undefined, false, true].map((hideOnScroll, index) => ({
+      id: `nav-${index}`, kind: "bottomNav", label: "", icon: null, variant: "filled", hideOnScroll,
+    }));
+    const link = await shareLink(value, "https://example.test/canvas/");
+    expect((await readShareHash(new URL(link).hash))?.groups[0].items).toEqual(value.groups[0].items);
+    expect((await readShareHash(plainHash(value)))?.groups[0].items).toEqual(value.groups[0].items);
+  });
+
   it("preserves navigation rail states through compressed and plain share links", async () => {
     const value = doc();
     value.groups[0].items = [
@@ -114,6 +124,34 @@ describe("shareLink and readShareHash", () => {
     const base = "https://example.test/subdir/?keep=1";
     const link = await shareLink(value, base);
     expect(link).toBe(`${base}#doc=${encodeURIComponent(JSON.stringify(shareable(value)))}`);
+    await expect(readShareHash(new URL(link).hash)).resolves.toEqual(shareable(value));
+  });
+
+  it("uses a plain link when CompressionStream exists but rejects raw deflate", async () => {
+    vi.stubGlobal("CompressionStream", class {
+      constructor(format: string) {
+        expect(format).toBe("deflate-raw");
+        throw new TypeError("Unsupported compression format");
+      }
+    });
+    const value = doc();
+    const before = structuredClone(value);
+    const base = "https://example.test/subdir/?keep=1";
+    const link = await shareLink(value, base);
+    expect(link).toBe(`${base}#doc=${encodeURIComponent(JSON.stringify(shareable(value)))}`);
+    await expect(readShareHash(new URL(link).hash)).resolves.toEqual(shareable(value));
+    expect(value).toEqual(before);
+  });
+
+  it("uses a plain link if the compressor stream fails", async () => {
+    vi.stubGlobal("CompressionStream", class {
+      constructor() {
+        return new TransformStream({ start(controller) { controller.error(new Error("Compression failed")); } });
+      }
+    });
+    const value = doc();
+    const link = await shareLink(value, "https://example.test/canvas/");
+    expect(new URL(link).hash).toMatch(/^#doc=/);
     await expect(readShareHash(new URL(link).hash)).resolves.toEqual(shareable(value));
   });
 

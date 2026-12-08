@@ -22,6 +22,11 @@ const validItem = (item: unknown) =>
   validCorners(item.corners) &&
   (item.railExpanded === undefined || typeof item.railExpanded === "boolean") &&
   (item.railModal === undefined || typeof item.railModal === "boolean") &&
+  (item.collapseOnScroll === undefined || typeof item.collapseOnScroll === "boolean") &&
+  (item.hideOnScroll === undefined || typeof item.hideOnScroll === "boolean") &&
+  (item.clock24 === undefined || typeof item.clock24 === "boolean") &&
+  (item.inline === undefined || typeof item.inline === "boolean") &&
+  (item.horizontal === undefined || typeof item.horizontal === "boolean") &&
   (item.trackThickness === undefined || isTrackThickness(item.trackThickness)) &&
   (item.imagePos === undefined || isCardImagePos(item.imagePos)) &&
   (item.imageSize === undefined || (Number.isFinite(item.imageSize) && (item.imageSize as number) > 0)) &&
@@ -39,6 +44,11 @@ const validItem = (item: unknown) =>
   (item.note === undefined || typeof item.note === "string") &&
   (item.layout === undefined || (typeof item.layout === "string" && LAYOUTS.has(item.layout))) &&
   optionalNumber(item.count) &&
+  optionalNumber(item.size) &&
+  optionalNumber(item.size2) &&
+  optionalNumber(item.radiusTop) &&
+  optionalNumber(item.radiusBottom) &&
+  optionalNumber(item.value) &&
   validTabs(item.tabs);
 
 const validGroup = (group: unknown) =>
@@ -61,18 +71,25 @@ const validFrame = (frame: unknown) =>
   (frame.w === undefined || (Number.isFinite(frame.w) && (frame.w as number) > 0)) &&
   (frame.h === undefined || (Number.isFinite(frame.h) && (frame.h as number) > 0)) &&
   (frame.note === undefined || typeof frame.note === "string") &&
-  (frame.place === undefined || isPlace(frame.place));
+  (frame.place === undefined || isPlace(frame.place)) &&
+  (frame.length === undefined || (Number.isFinite(frame.length) && (frame.length as number) > 0));
 
 /** whether a parsed file has the shape of a document the editor can open */
 export const isProject = (value: unknown): value is Doc =>
   isRecord(value) && Array.isArray(value.groups) && Array.isArray(value.frames) && value.groups.every(validGroup) && value.frames.every(validFrame) && (value.platform === undefined || isPlatform(value.platform)) && (value.promptOptions === undefined || (Array.isArray(value.promptOptions) && value.promptOptions.every((o) => typeof o === "string")));
 
-/** the file name a project is saved under: m3e-canvas, followed by the app's name when it has one */
+/** the file name a project is saved under: m3e-canvas, followed by the app's name when it has one.
+ *  A document the validator accepts may carry no title (legacy minimal files), so guard the trim. */
 export const projectFileName = (doc: Doc) => {
-  const name = doc.title
+  const name = (typeof doc.title === "string" ? doc.title : "")
     .trim()
-    .replace(/[\\/:*?"<>|]+/g, " ")
+    /* what no file system takes in a name: its reserved marks, and control characters */
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, " ")
     .replace(/\s+/g, " ")
+    /* a name has a length limit too, well above this */
+    .slice(0, 120)
+    /* Windows drops dots and spaces at the end of a name, which would leave a different file */
+    .replace(/[. ]+$/, "")
     .trim();
   return name ? `m3e-canvas ${name}.json` : "m3e-canvas.json";
 };
