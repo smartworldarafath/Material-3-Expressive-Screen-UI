@@ -11,6 +11,7 @@ import {
   LINK_TARGET,
   MENU_TARGET,
   fabOpen,
+  fabTypePatch,
   hasMenu,
   menuOpen as fabMenuOpen,
   linkUrlOf,
@@ -46,8 +47,10 @@ import {
   splitOpens,
   fontFamilyOf,
   freeRadii,
+  frameLengthOf,
   frameRadius,
   frameSizeOf,
+  groupBounds,
   groupsInFrame,
   isPhoneFrame,
   isWatchFrame,
@@ -56,7 +59,6 @@ import {
   FOLD_COVER_W,
   FOLD_UNFOLDED_H,
   FOLD_R,
-  isTabFrame,
   frameIconOf,
   normalizeTheme,
   toggleIcon,
@@ -80,7 +82,10 @@ import type { Ripple } from "./M3Node";
 import { IconBtn } from "./ui";
 import { t, useLang } from "@/lib/i18n";
 import { constrainModalRails, modalRailOf, updateRail } from "@/lib/rail";
+import { pinOf } from "@/lib/tidy";
 import { railMotionTargets } from "@/lib/railView";
+import type { TimeState } from "@/lib/timeLive";
+import { Surface, liveLook, surfaceOf } from "./PreviewSurface";
 import { XiaomiFoldStage } from "./XiaomiFoldStage";
 
 const EASE = [0.2, 0, 0, 1] as const;
@@ -210,6 +215,9 @@ function Tappable({
   onMenu,
   onRailToggle,
   railAnimating,
+  panY,
+  easeWidth,
+  pointerEvents,
 }: {
   item: Item;
   p: Palette;
@@ -227,6 +235,12 @@ function Tappable({
   onMenu?: (open: boolean) => void;
   onRailToggle?: (animate: boolean) => void;
   railAnimating?: boolean;
+  /** the part rides on a body that scrolls: a drag up or down on it is the body's */
+  panY?: boolean;
+  /** this preview part is allowed to animate between measured and fixed widths */
+  easeWidth?: boolean;
+  /** keep visible parts interactive when their group's empty space lets input through */
+  pointerEvents?: "auto";
 }) {
   const lang = useLang();
   const [pressed, setPressed] = useState(false);
@@ -460,19 +474,22 @@ function Tappable({
 
   /* a wheel over a row that only runs sideways moves it sideways, whichever way it is turned,
    * and the page under it stays put whenever the row itself could move; the listener is the
-   * element's own, so it may say so (React's wheel handler is passive) */
+   * element's own, so it may say so (React's wheel handler is passive). On a body that scrolls
+   * the up-and-down turn is the body's, and only a sideways one is the row's. */
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !scrollRow) return;
     const onWheel = (e: WheelEvent) => {
-      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      if (panY && !sideways) return;
+      const d = sideways ? e.deltaX : e.deltaY;
       const canMove = d < 0 ? el.scrollLeft > 0 : el.scrollLeft < el.scrollWidth - el.clientWidth - 1;
       if (canMove) e.preventDefault();
       el.scrollLeft += d;
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [scrollRow]);
+  }, [scrollRow, panY]);
 
   const dragValue = (e: React.PointerEvent) => {
     const r = ref.current?.getBoundingClientRect();
@@ -580,9 +597,9 @@ function Tappable({
         endRipple(e.pointerId);
       }}
       onClick={onPick ? () => onMenu?.(!menu) : onTap}
-      style={{ cursor: live || onValue ? "pointer" : "default", display: "flex", position: "relative", touchAction: scrollRow ? "pan-x" : "none" }}
+      style={{ cursor: live || onValue ? "pointer" : "default", display: "flex", position: "relative", pointerEvents, touchAction: scrollRow ? (panY ? "pan-x pan-y" : "pan-x") : panY ? "pan-y" : "none" }}
     >
-      <M3Node item={item} palette={p} widths={widths} radii={radii} interactive={false} pressed={pressed && !onValue && !boxless} tabScroll={scrollRow ? tabScroll : undefined} />
+      <M3Node item={item} palette={p} widths={widths} radii={radii} interactive={false} pressed={pressed && !onValue && !boxless} tabScroll={scrollRow ? tabScroll : undefined} easeWidth={easeWidth} />
       {live && !boxless && !segmented && TAP_LIT.includes(item.kind) && (
         <div
           aria-hidden
@@ -678,7 +695,7 @@ function Tappable({
             inset: 0,
             overflowX: "auto",
             overflowY: "hidden",
-            touchAction: "pan-x",
+            touchAction: panY ? "pan-x pan-y" : "pan-x",
             cursor: "grab",
             userSelect: "none",
           }}
@@ -763,6 +780,16 @@ function Screen({
 }) {
   /* the dropdown whose menu is open, if any; its group is lifted above the rest */
   const [menuId, setMenuId] = useState<string | null>(null);
+  /* a folding FAB folds on the way down and stays folded until the body scrolls back up */
+  const [fabFolded, setFabFolded] = useState(false);
+  const [navHidden, setNavHidden] = useState(false);
+  /* the time each time picker has been set to, and the dialogs and pickers closed on this visit
+     (a screen opened again starts with them shown) */
+  const [times, setTimes] = useState<Record<string, TimeState>>({});
+  const [closing, setClosing] = useState<Set<string>>(() => new Set());
+  const [closed, setClosed] = useState<Set<string>>(() => new Set());
+  const bodyScrollTop = useRef(0);
+  const pointerScroll = useRef(false);
   const [railStates, setRailStates] = useState<Record<string, boolean>>({});
   const [railMotion, setRailMotion] = useState<(ReturnType<typeof railMotionTargets> & { animate: boolean }) | null>(null);
   const lang = useLang();
@@ -776,6 +803,61 @@ function Screen({
     (current, [id, railExpanded]) => updateRail(current, [frame], widths, id, { railExpanded }), constrainModalRails(groups),
   ), [groups, frame, widths, railStates]);
   const modalIds = new Set(shownGroups.flatMap((g) => { const rail = modalRailOf(g); return rail ? [rail.id] : []; }));
+  /* A screen longer than the device scrolls its body under what stays put. Which end a part
+   * stays with is the same rule a change of length goes by (`pinOf`): one at the head keeps its
+   * place on the glass, one at the foot keeps its distance from the foot, so a navigation bar at
+   * the bottom of the long screen sits at the bottom of the glass, and one left between the two
+   * is part of the body and scrolls with it. A rail running the length is shown a screenful tall. */
+  const viewH = frameSizeOf(frame).h;
+  const length = frameLengthOf(frame);
+  const scrolls = length > viewH;
+  const pins = new Map<string, number>();
+  if (scrolls) {
+    for (const g of shownGroups) {
+      const pin = pinOf(g, frame, widths);
+      if (pin) pins.set(g.id, pin === "head" ? 0 : length - viewH);
+    }
+  }
+  const lift = (g: Group) => pins.get(g.id) ?? 0;
+  /* a closed part fades out first and is then gone until the screen is opened again */
+  const closePart = (id: string) => {
+    setClosing((s) => new Set(s).add(id));
+    setTimeout(() => {
+      setClosed((s) => new Set(s).add(id));
+      setClosing((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+    }, reducedMotion ? 0 : 150);
+  };
+  /* a navigation bar that hides on scroll takes what floats over it at the foot along: a FAB
+   * above it moves down by the bar's height and comes back up with it, so it keeps its place
+   * above the bar's top edge */
+  const footLift = length - viewH;
+  const hidingNav = scrolls ? shownGroups.find((g) => pins.get(g.id) === footLift && g.items.some((it) => it.kind === "bottomNav" && it.hideOnScroll)) : undefined;
+  const navTop = hidingNav ? groupBounds(hidingNav, widths).t : 0;
+  const navDrop = hidingNav ? sizeOf(hidingNav.items.find((it) => it.kind === "bottomNav")!, widths).h : 0;
+  const followsNav = (g: Group) => !!hidingNav && g.id !== hidingNav.id && pins.get(g.id) === footLift && groupBounds(g, widths).b <= navTop + 1;
+  const hasFoldingFab = shownGroups.some((g) => g.items.some((it) => it.kind === "extendedFab" && it.collapseOnScroll));
+  const showNavigation = () => {
+    pointerScroll.current = false;
+    setNavHidden(false);
+  };
+  const onBodyScroll = (e: { currentTarget: { scrollTop: number; scrollHeight: number; clientHeight: number } }) => {
+    const body = e.currentTarget;
+    // Body parts can extend past the authored screen length, so measure the real range.
+    // Ignore elastic overscroll so bouncing at an edge cannot reverse the direction.
+    const top = clamp(body.scrollTop, 0, body.scrollHeight - body.clientHeight);
+    const down = top - bodyScrollTop.current;
+    bodyScrollTop.current = top;
+    if (hasFoldingFab && down !== 0) setFabFolded(down > 0);
+    // Only direct wheel/touch scrolling hides a bar. Preserve indicated focus
+    // without pinning it open after a pointer click.
+    const focusedNav = screenRef.current?.querySelector("[data-scroll-nav] :focus-visible");
+    if (!pointerScroll.current || focusedNav || top === 0) setNavHidden(false);
+    else if (down !== 0) setNavHidden(down > 0);
+  };
   const hasModal = modalIds.size > 0;
   const modalActive = interactive && hasModal;
   const changeRail = (id: string, railExpanded: boolean, animate: boolean) => {
@@ -862,6 +944,27 @@ function Screen({
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   });
+  /* the body scrolls in a layer of its own, the length of the screen; what stays put is laid
+   * over it, in the order the screen draws them */
+  const inBody = (nodes: React.ReactElement[]) =>
+    scrolls ? (
+      <>
+        <div
+          data-scroll-body
+          className="m3-hidden-scrollbar"
+          onScroll={onBodyScroll}
+          onWheelCapture={(e) => { if (e.deltaY !== 0) pointerScroll.current = true; }}
+          onTouchMoveCapture={() => { pointerScroll.current = true; }}
+          onScrollEnd={() => { pointerScroll.current = false; }}
+          style={{ position: "absolute", inset: 0, overflowX: "hidden", overflowY: "auto", overscrollBehavior: "contain", touchAction: "pan-y" }}
+        >
+          <div style={{ position: "relative", height: length }}>{nodes.filter((_, i) => !pins.has(shownGroups[i].id))}</div>
+        </div>
+        {nodes.filter((_, i) => pins.has(shownGroups[i].id))}
+      </>
+    ) : (
+      nodes
+    );
 
   return (
     <div
@@ -873,6 +976,7 @@ function Screen({
       aria-modal={modalActive ? true : undefined}
       aria-label={modalActive ? t("railState", lang) : frame.name || t("screen", lang)}
       tabIndex={-1}
+      onKeyDownCapture={showNavigation}
       /* the scrim and the pointer guard follow the rail itself, so a peek shows the modal
        * state as authored; the root's inert keeps a non-interactive screen from acting on it */
       onPointerDown={(e) => { if (hasModal) e.stopPropagation(); }}
@@ -890,7 +994,7 @@ function Screen({
           style={{ position: "absolute", inset: 0, border: 0, padding: 0, background: "rgba(0,0,0,0.32)", zIndex: 3 }}
         />}
       </AnimatePresence>
-      {shownGroups.map((g) => {
+      {inBody(shownGroups.map((g) => {
         /* a FAB opens its menu out of itself: the run hangs from the button's own bottom right,
          * so the entries rise above it and the button stays where the author put it */
         const fabCorner = g.items.length === 1 && hasMenu(g.items[0]) ? sizeOf({ ...g.items[0], [fabOpen]: undefined }, widths) : null;
@@ -898,6 +1002,13 @@ function Screen({
            stays where the author put it and the sheet grows into the room above */
         const rising = g.items.length === 1 && splitOpens(g.items[0]) && flipped.has(g.items[0].id) && splitMenuRisesAt(g.items[0], g.y, frame);
         const riseH = rising ? sizeOf({ ...g.items[0], [fabOpen]: undefined }, widths).h : 0;
+        // A hidden bar leaves its layout slot behind. Let input reach the body through
+        // that slot and the group's empty space; visible siblings opt back in below.
+        const passThrough = scrolls && navHidden && g.items.some((it) => (it.kind === "bottomNav" || it.kind === "topAppBar") && it.hideOnScroll);
+        /* the same motion as the bar's own slide */
+        const follow = followsNav(g)
+          ? { transform: navHidden ? `translateY(${navDrop}px)` : undefined, transition: `transform ${reducedMotion || !pointerScroll.current ? 0 : 200}ms cubic-bezier(${EASE.join(", ")})` }
+          : null;
         return (
         <div
           key={g.id}
@@ -908,24 +1019,26 @@ function Screen({
           inert={hasModal && !g.items.some((it) => modalIds.has(it.id))}
           style={
             g.free
-              ? { position: "absolute", left: g.x - frame.x, top: g.y - frame.y, zIndex: g.items.some((it) => modalIds.has(it.id)) ? 4 : g.items.some((it) => it.id === menuId) ? 2 : undefined }
+              ? { position: "absolute", left: g.x - frame.x, top: g.y - frame.y - lift(g), ...follow, pointerEvents: passThrough ? "none" : undefined, zIndex: g.items.some((it) => modalIds.has(it.id)) ? 4 : g.items.some((it) => it.id === menuId) ? 2 : undefined }
               : {
                   position: "absolute",
                   left: g.x - frame.x + (fabCorner?.w ?? 0),
-                  top: g.y - frame.y + (fabCorner?.h ?? riseH),
+                  top: g.y - frame.y - lift(g) + (fabCorner?.h ?? riseH),
                   translate: fabCorner ? "-100% -100%" : rising ? "0 -100%" : undefined,
                   zIndex: g.items.some((it) => modalIds.has(it.id)) ? 4 : fabCorner ? 3 : g.items.some((it) => it.id === menuId || (splitOpens(it) && flipped.has(it.id))) ? 2 : undefined,
                   display: "flex",
                   flexDirection: g.axis === "x" ? "row" : "column",
                   alignItems: g.axis === "x" ? "center" : "stretch",
                   gap: GAP,
+                  ...follow,
+                  pointerEvents: passThrough ? "none" : undefined,
                 }
           }
         >
           {((corners) => g.items.map((it, i) => {
             const conn = connectSpecOf(it);
             const n = g.free ? 1 : g.items.length;
-            const radii = g.free
+            let radii = g.free
               ? (corners?.get(it.id) ?? baseRadii(it))
               : conn && n > 1
                 ? g.axis === "x"
@@ -945,17 +1058,30 @@ function Screen({
                   ? uniformRadii(conn.outer)
                   : baseRadii(it);
             const act = it.action;
+            if (closed.has(it.id)) return null;
             let shown = flipped.has(it.id) ? flippedLook(it) : it;
             /* the menu drops below the button, or rises above it where the screen runs out */
             if (splitOpens(shown) && flipped.has(it.id)) shown = { ...shown, [menuUp]: splitMenuRisesAt(it, g.y, frame) };
+            if (it.kind === "navRail" && pins.has(g.id) && (shown.size2 ?? 0) > viewH) shown = { ...shown, size2: viewH };
             if (it.kind === "slider" && values[it.id] !== undefined) shown = { ...shown, value: values[it.id] };
             if (it.kind === "select" && values[it.id] !== undefined) shown = { ...shown, selected: values[it.id] };
+            shown = liveLook(shown, times[it.id]);
             const navKind = it.kind === "bottomNav" || it.kind === "navRail" || it.kind === "tabs";
             /* bars with the same destinations are one bar to the visitor: the choice follows them across screens */
             const navKey = navKind ? `nav:${it.kind}:${(it.tabs ?? []).map((t) => t.label).join("|")}` : "";
             if (navKind && values[navKey] !== undefined && values[navKey] >= 0) shown = { ...shown, selected: values[navKey] };
             /* a row whose selection the author never set shows the destination the visitor tapped to open this screen */
             else if (navKind && it.selected === undefined && values[`${navKey}:opened:${frame.id}`] !== undefined) shown = { ...shown, selected: values[`${navKey}:opened:${frame.id}`] };
+            /* a label-bearing FAB folds for motion in either direction and only unfolds after
+             * the body settles, whether the FAB rides the body or stands put with a bar */
+            const foldable = scrolls && it.kind === "extendedFab" && !!it.collapseOnScroll && !!it.icon;
+            /* a toggled label or an open menu sizes itself, so only the authored look eases in its slot */
+            const eases = foldable && !flipped.has(it.id);
+            const folded = foldable && fabFolded && !fabMenuOpen(shown);
+            if (folded) {
+              shown = { ...shown, ...fabTypePatch(shown, "fab") };
+              if (g.free) radii = baseRadii(shown);
+            }
             const tap =
               act || flips(it)
                 ? () => {
@@ -964,6 +1090,8 @@ function Screen({
                   }
                 : undefined;
             const slotActions = it.actions;
+            /* a navigation bar slides out below the screen, a top app bar out above it */
+            const scrollingNav = scrolls && (it.kind === "bottomNav" || it.kind === "topAppBar") && !!it.hideOnScroll;
             const node = (
               <Tappable
                 key={it.id}
@@ -1007,19 +1135,70 @@ function Screen({
                 menuOpen={menuId === it.id}
                 onMenu={it.kind === "select" ? (open) => setMenuId(open ? it.id : null) : undefined}
                 onRailToggle={it.kind === "navRail" && isWideRail(it) ? (animate) => changeRail(it.id, !it.railExpanded, animate) : undefined}
+                panY={scrolls && !pins.has(g.id)}
+                easeWidth={eases}
+                pointerEvents={passThrough && !scrollingNav ? "auto" : undefined}
               />
             );
-            if (!g.free) return node;
+            /* a dialog or a picker answers its own controls: Cancel and OK close it, and a time picker is set */
+            const surfaced = surfaceOf(it) ? (
+              <Surface
+                key={it.id}
+                item={it}
+                state={times[it.id]}
+                onState={(next) => setTimes((m) => ({ ...m, [it.id]: next }))}
+                onClose={() => closePart(it.id)}
+                onOk={() => {
+                  closePart(it.id);
+                  if (act) onAction(act);
+                }}
+                closing={closing.has(it.id)}
+                reducedMotion={!!reducedMotion}
+              >
+                {node}
+              </Surface>
+            ) : node;
+            /* Keep the authored width as a right-aligned slot. The visual can then narrow from
+             * its left edge while its right edge stays exactly where the author placed it. */
+            const anchored = eases
+              ? (
+                  <div
+                    key={it.id}
+                    style={{ width: sizeOf(it, widths).w, display: "flex", justifyContent: "flex-end", flex: "0 0 auto" }}
+                  >
+                    {surfaced}
+                  </div>
+                )
+              : surfaced;
+            // Leave the destinations in the accessibility tree, including while offscreen.
+            // Focusing one reveals it immediately, before the next paint.
+            const content = scrollingNav ? (
+              <div
+                key={it.id}
+                data-scroll-nav={it.id}
+                onFocusCapture={showNavigation}
+                style={{ flex: "0 0 auto", overflow: "hidden", pointerEvents: navHidden ? "none" : undefined }}
+              >
+                <motion.div
+                  initial={false}
+                  animate={{ y: navHidden ? (it.kind === "topAppBar" ? "-100%" : "100%") : "0%" }}
+                  transition={{ duration: reducedMotion || !pointerScroll.current ? 0 : 0.2, ease: EASE }}
+                >
+                  {anchored}
+                </motion.div>
+              </div>
+            ) : anchored;
+            if (!g.free) return content;
             const o = g.pos?.[it.id] ?? { x: 0, y: 0 };
             return (
               <div key={it.id} style={{ position: "absolute", left: o.x, top: o.y }}>
-                {node}
+                {content}
               </div>
             );
           }))(g.free ? freeRadii(g, widths) : null)}
         </div>
         );
-      })}
+      }))}
     </div>
   );
 }
@@ -1239,11 +1418,13 @@ export function Preview({
     last: number;
     lastT: number;
     vel: number;
+    /** a finger or pen landed on a body that scrolls: a drag up or down there is the scroll */
+    body: boolean;
   } | null>(null);
 
   const onScreenPointerDown = (e: React.PointerEvent) => {
     if (peekRef.current || e.button !== 0) return;
-    gesture.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, phase: "idle", size: frameW, last: 0, lastT: e.timeStamp, vel: 0 };
+    gesture.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, phase: "idle", size: frameW, last: 0, lastT: e.timeStamp, vel: 0, body: e.pointerType !== "mouse" && !!(e.target as Element).closest("[data-scroll-body]") };
     swiped.current = false;
   };
 
@@ -1262,9 +1443,11 @@ export function Preview({
         if (!cur) return;
         const to = cur.swipe?.[dir];
         const spec = SWIPE_DIRS.find((d) => d.key === dir)!;
-        /* only swipes the author set up move screens; nothing is inferred */
+        /* only swipes the author set up move screens; nothing is inferred. A finger dragging up or
+         * down a body that scrolls is scrolling it; a mouse scrolls with its wheel, so it still swipes */
         let pk: Peek | null = null;
-        if (to && frames.some((f) => f.id === to)) pk = { frameId: to, t: spec.transition };
+        const scrolling = g.body && (dir === "up" || dir === "down");
+        if (to && !scrolling && frames.some((f) => f.id === to)) pk = { frameId: to, t: spec.transition };
         if (!pk) {
           g.phase = "none";
           return;
@@ -1437,70 +1620,22 @@ export function Preview({
             />
           </div>
         ) : (
-          <motion.div
-            onPointerDown={onScreenPointerDown}
-            style={{
-              position: "absolute",
-              left: shellLeft,
-              top: shellTop,
-              width: shellW,
-              height: shellH,
-              transform: `scale(${scale})`,
-              touchAction: "none",
-              transformOrigin: "0 0",
-              borderRadius: shellRadius,
-              background: p.inverseSurface,
-              boxShadow: "0 30px 80px rgba(0,0,0,0.22)",
-            }}
-          >
-            {isWatchFrame(current) && (
-            <div
-              style={{
-                position: "absolute",
-                right: -4,
-                top: "50%",
-                transform: "translateY(-50%)",
-                width: 6,
-                height: 28,
-                borderRadius: "2px 4px 4px 2px",
-                background: "linear-gradient(to right, #2a2a2a, #555, #111)",
-                boxShadow: "0 2px 4px rgba(0,0,0,0.4)",
-                pointerEvents: "none",
-              }}
-            />
-          )}
-          {isFoldFrame(current) && current.folded && (
-            <div
-              style={{
-                position: "absolute",
-                left: -2,
-                top: 40,
-                bottom: 40,
-                width: 4,
-                borderRadius: "3px 0 0 3px",
-                background: "linear-gradient(to right, #333, #777, #222)",
-                boxShadow: "0 0 4px rgba(0,0,0,0.4)",
-                pointerEvents: "none",
-              }}
-            />
-          )}
-          {isTabFrame(current) && (
-            <div
-              style={{
-                position: "absolute",
-                left: "50%",
-                top: 4,
-                transform: "translateX(-50%)",
-                width: 6,
-                height: 6,
-                borderRadius: "50%",
-                background: "#111",
-                border: "1px solid rgba(255,255,255,0.12)",
-                boxShadow: "0 1px 2px rgba(0,0,0,0.5)",
-                pointerEvents: "none",
-              }}
-            />
-          )}
+        <motion.div
+          onPointerDown={onScreenPointerDown}
+          style={{
+            position: "absolute",
+            left: shellLeft,
+            top: shellTop,
+            width: shellW,
+            height: shellH,
+            transform: `scale(${scale})`,
+            touchAction: "none",
+            transformOrigin: "0 0",
+            borderRadius: shellRadius,
+            background: p.inverseSurface,
+            boxShadow: "0 30px 80px rgba(0,0,0,0.22)",
+          }}
+        >
           <motion.div
             onClickCapture={(e) => {
               if (swiped.current) {
@@ -1546,59 +1681,6 @@ export function Preview({
                 </motion.div>
               </AnimatePresence>
             </motion.div>
-            {isFoldFrame(current) && !current.folded && (
-              <>
-                <div
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    left: "50%",
-                    top: 0,
-                    bottom: 0,
-                    width: 8,
-                    transform: "translateX(-50%)",
-                    background: "linear-gradient(to right, transparent, rgba(0,0,0,0.06) 35%, rgba(255,255,255,0.07) 50%, rgba(0,0,0,0.06) 65%, transparent)",
-                    pointerEvents: "none",
-                    zIndex: 50,
-                  }}
-                />
-                <div
-                  aria-hidden
-                  style={{
-                    position: "absolute",
-                    left: "50%",
-                    top: 9,
-                    transform: "translateX(-50%)",
-                    width: 8,
-                    height: 8,
-                    borderRadius: "50%",
-                    background: "#0a0a0a",
-                    border: "1px solid rgba(255,255,255,0.18)",
-                    pointerEvents: "none",
-                    zIndex: 51,
-                  }}
-                />
-              </>
-            )}
-            {isFoldFrame(current) && current.folded && (
-              <div
-                aria-hidden
-                style={{
-                  position: "absolute",
-                  left: "50%",
-                  top: 10,
-                  transform: "translateX(-50%)",
-                  width: 9,
-                  height: 9,
-                  borderRadius: "50%",
-                  background: "#0a0a0a",
-                  border: "1px solid rgba(255,255,255,0.2)",
-                  boxShadow: "0 1px 2px rgba(0,0,0,0.6)",
-                  pointerEvents: "none",
-                  zIndex: 51,
-                }}
-              />
-            )}
             {peek && peekFrame && (
               <motion.div
                 style={{
@@ -1615,8 +1697,8 @@ export function Preview({
             )}
           </motion.div>
         </motion.div>
-      )}
-    </div>
+        )}
+      </div>
 
       <div
         style={

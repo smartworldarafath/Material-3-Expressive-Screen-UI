@@ -27,6 +27,7 @@ import {
   chipMetrics,
   extendedFabHeight,
   extendedFabMetrics,
+  fabCornerRadius,
   fabOpen,
   isMeasured,
   menuOpen,
@@ -43,6 +44,7 @@ import {
   cardScrimOf,
   cardTextColorOf,
   dateLayoutOf,
+  timeInlineOf,
   onToken,
   scaleR,
   menuRises,
@@ -94,6 +96,8 @@ export function Icon({
   return (
     <span
       className="msr"
+      /* the ligature is a picture, not words: a screen reader should not spell out its name */
+      aria-hidden
       data-fill={fill ? "1" : "0"}
       style={{
         fontSize: size,
@@ -732,6 +736,10 @@ function FabMenuContent({ item, p, shown = true }: { item: Item; p: Palette; sho
   const extended = item.kind === "extendedFab";
   /* the close button is the M size: a small or a large FAB eases into it rather than jumping */
   const grow = (item.size ?? FAB_MENU_CLOSE) / FAB_MENU_CLOSE;
+  /* the FAB's corners do not grow in step with its size, so the scaled button carries the corner
+     that draws as the FAB's own while shut, and eases to the M size's corner as it opens */
+  const shutCorner = scaleR(fabCornerRadius(item.size ?? FAB_MENU_CLOSE)) / grow;
+  const openCorner = scaleR(fabCornerRadius(FAB_MENU_CLOSE));
   /* opening, the entry nearest the button leads; shutting, the run plays back from the far end */
   const wait = menuEntriesWait(item);
   const after = (i: number) => wait + (tabs.length - 1 - i) * MENU_STAGGER;
@@ -819,7 +827,7 @@ function FabMenuContent({ item, p, shown = true }: { item: Item; p: Palette; sho
         /* scaled rather than resized: the button, its icon and its corners all land on the M size
            together, and the drawing the editor measures never changes width */
         initial={false}
-        animate={extended ? undefined : { scale: open ? 1 : grow }}
+        animate={extended ? undefined : { scale: open ? 1 : grow, borderRadius: open ? openCorner : shutCorner }}
         transition={
           reducedMotion
             ? { duration: 0 }
@@ -838,7 +846,7 @@ function FabMenuContent({ item, p, shown = true }: { item: Item; p: Palette; sho
           fontSize: 16,
           fontWeight: w(500, 700),
           whiteSpace: "nowrap",
-          borderRadius: scaleR(extended ? extendedFabMetrics(extendedFabHeight(item)).radius : Math.round(FAB_MENU_CLOSE * 0.28)),
+          borderRadius: extended ? scaleR(extendedFabMetrics(extendedFabHeight(item)).radius) : undefined,
           display: "grid",
           placeItems: "center",
           boxShadow: "0 3px 8px rgba(0,0,0,0.18), 0 1px 3px rgba(0,0,0,0.12)",
@@ -1113,9 +1121,10 @@ function Body({ item, p, tabScroll, menuShown }: { item: Item; p: Palette; tabSc
             </div>
           )}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-            {[t("cancel", lang), t("ok", lang)].map((t) => (
+            {[t("cancel", lang), t("ok", lang)].map((t, i) => (
               <span
                 key={t}
+                data-act={i ? "ok" : "cancel"}
                 style={{
                   padding: "0 12px",
                   height: 40,
@@ -1736,7 +1745,8 @@ export function boxStyle(item: Item, p: Palette): React.CSSProperties {
         ? { background: "transparent", border: "none", color: p.onSurface }
         : { background: p.surfaceContainerHigh, border: "none", color: p.onSurface };
     case "timePicker":
-      return { background: p.surfaceContainerHigh, border: "none", color: p.onSurface };
+      /* an inline picker is part of the page; the others are dialogs over it */
+      return timeInlineOf(item) ? { background: "transparent", border: "none", color: p.onSurface } : { background: p.surfaceContainerHigh, border: "none", color: p.onSurface };
     case "snackbar":
       return { background: p.inverseSurface, border: "none", color: p.inverseOnSurface };
     case "image":
@@ -1769,7 +1779,7 @@ function shadowOf(item: Item): string {
     case "dialog":
       return "0 8px 24px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.10)";
     case "timePicker":
-      return "0 8px 24px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.10)";
+      return timeInlineOf(item) ? "none" : "0 8px 24px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.10)";
     case "datePicker":
       return dateLayoutOf(item) === "input" ? "none" : "0 8px 24px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.10)";
     case "snackbar":
@@ -1801,6 +1811,7 @@ export function M3Node({
   instant,
   ripple,
   lit,
+  easeWidth = false,
 }: {
   item: Item;
   palette: Palette;
@@ -1817,6 +1828,8 @@ export function M3Node({
   onPointerDown?: (e: React.PointerEvent) => void;
   /** how far a scrollable tab row is scrolled in the preview; the canvas uses the resting position */
   tabScroll?: number;
+  /** give a measured part an explicit width so the preview can ease to and from a fixed width */
+  easeWidth?: boolean;
   /** a press lights the part up from inside, the way Android does. The preview lights its own
    *  parts through the hit areas it lays over them, so it leaves this off. */
   ripple?: boolean;
@@ -1896,7 +1909,7 @@ export function M3Node({
       }}
       style={{
         ...boxStyle(drawn, palette),
-        width: measured ? undefined : size.w,
+        width: measured && !easeWidth ? undefined : size.w,
         height: size.h,
         display: measured ? "inline-flex" : "block",
         alignItems: "center",
@@ -1915,11 +1928,13 @@ export function M3Node({
         outline: selected ? `2px solid ${palette.primary}` : "2px solid transparent",
         outlineOffset: 3,
         /* a part that changes size with its screen, or with the size the author picked,
-           eases the way the screen does; a measured part has no width of its own to ease */
+           eases the way the screen does; a measured part has no width of its own to ease --
+           a label-bearing FAB excepted, which the preview swaps for an icon-only standard FAB, so
+           its width has to travel there and back */
         transition:
           instant || menu.snap
             ? "outline-color 120ms"
-            : `outline-color 120ms, height ${SETTLE_MS}ms cubic-bezier(0.2, 0, 0, 1)${measured ? "" : `, width ${SETTLE_MS}ms cubic-bezier(0.2, 0, 0, 1)`}`,
+            : `outline-color 120ms, height ${SETTLE_MS}ms cubic-bezier(0.2, 0, 0, 1)${measured && !easeWidth ? "" : `, width ${SETTLE_MS}ms cubic-bezier(0.2, 0, 0, 1)`}`,
         flex: "0 0 auto",
       }}
     >
