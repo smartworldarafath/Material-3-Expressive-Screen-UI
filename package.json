@@ -1,6 +1,6 @@
 {
   "name": "material-3-expressive-screen-ui",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "engines": {
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:mcp": "node packages/mcp/build.mjs",
     "start": "npx serve out",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run"
@@ -15,7 +16,7 @@
   "dependencies": {
     "html-to-image": "^1.11.13",
     "motion": "^14.7.1",
-    "next": "16.4.3",
+    "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -24,6 +25,7 @@
     "@types/node": "^26",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "rolldown": "1.2.19",
     "tailwindcss": "^4",
     "typescript": "^7",
     "vitest": "^5.0.5"

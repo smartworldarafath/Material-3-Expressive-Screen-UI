@@ -1,8 +1,8 @@
-# M3E Canvas: sketches from an AI agent (beta)
+# M3E Canvas: sketches from an AI agent
 
 M3E Canvas (https://smartworldarafath.github.io/Material-3-Expressive-Screen-UI/) is a browser editor for Material 3 Expressive screens. A design is one JSON document. You, the agent, write that document and hand it back; the person opens it on their canvas, refines it, and turns it into a prompt for a coding tool.
 
-This format is in beta. Fields may be added; existing ones keep their meaning.
+Fields may be added to this format; existing ones keep their meaning.
 
 ## What to deliver
 
@@ -65,6 +65,7 @@ A phone screen is **412 × 892**; a desktop screen is **1280 × 800** (set `w` a
 
 - `id`: any unique string. `name`: what the screen is called in the prompt.
 - `note` (optional): what the screen is for, in a sentence. It goes into the prompt.
+- `length` (optional): the screen's vertical content length in dp. Set it above the frame height (for example, `"length": 1200` on a 892dp-tall phone screen) to make the body scroll vertically; omitting it keeps the screen at its frame height.
 - `bg` (optional): background token, one of `surface | surfaceContainerLow | surfaceContainer | surfaceContainerHigh | surfaceContainerHighest | primaryContainer | secondaryContainer | tertiaryContainer | primary | inverseSurface`.
 - `swipe` (optional): screens reached by swiping `left | right | up | down`.
 - `place` (optional): where the body rows sit between the bars when the screen is tidied: `top` (default) | `center` | `bottom` | `spread`. Goes into the prompt too.
@@ -98,15 +99,15 @@ Sizes are in dp; `size` is the width unless noted. Content width inside the phon
 
 | kind | what it is | useful fields | default size |
 |---|---|---|---|
-| `topAppBar` | top app bar | `label` title, `icon` leading, `icon2` trailing, `actions` with keys `icon` / `icon2` | 412 × 88, at the top |
-| `bottomNav` | navigation bar | `tabs` (3–5 of `{icon,label}`), `selected` index, `actions` with keys `tab:0`… | 412 × 104, at the bottom |
+| `topAppBar` | top app bar | `label` title, `icon` leading, `icon2` trailing, `actions` with keys `icon` / `icon2`, `hideOnScroll` | 412 × 88, at the top |
+| `bottomNav` | navigation bar | `tabs` (3–5 of `{icon,label}`), `selected` index, `actions` with keys `tab:0`…, `hideOnScroll` | 412 × 104, at the bottom |
 | `navRail` | navigation rail (desktop) | `tabs`, `selected`, `railExpanded` false / true for M3 Expressive collapsed / expanded, `railModal` for modal expansion, `size2` height | 96 collapsed / 220 expanded; omit both rail fields for the original 80-wide rail |
 | `tabs` | tab row | `tabs` (any count; six or more scroll horizontally), `selected` | 412 × 48 |
 | `searchBar` | search bar | `label` placeholder, `icon2` trailing | 380 × 56 |
 | `button` | button | `label`, `icon`, `variant`, `action`, `toggle`, `size` width (omit for text-sized; 380 fills the content width, 182 is half) | text-sized × 56 |
 | `iconButton` | icon button | `icon`, `variant`, `action` | 48 × 48 |
 | `fab` | FAB | `icon`, `size` 40 / 56 / 96 | 56 × 56, bottom-right |
-| `extendedFab` | extended FAB | `label`, `icon` | text-sized × 56 |
+| `extendedFab` | extended FAB | `label`, `icon`, `collapseOnScroll` | text-sized × 56 |
 | `splitButton` | split button | `label`, `icon` | text-sized × 56 |
 | `fabMenu` | FAB menu, drawn open | `tabs` as its entries | 220 wide |
 | `toolbar` | floating toolbar | `tabs` as icon buttons, `variant` `tonal` (standard) or `filled` (vibrant) | 64 tall |
@@ -134,6 +135,10 @@ Sizes are in dp; `size` is the width unless noted. Content width inside the phon
 
 For `navRail`, `railExpanded` is the initial state; the preview's menu button toggles it. With `railModal: true`, an expanded rail covers the content with a scrim while the body keeps a 96dp navigation slot. Otherwise, reserve the rail's current width beside the content. Keep `tabs`, `selected`, and `actions` on the same item in either state.
 Modal presentation requires the rail to be the only item in its group. The editor collapses modal rails and switches them to standard presentation when they are grouped with other items, including imported mixed groups. Ungroup the rail before enabling modal presentation again. The editor controls are desktop-only.
+
+An `extendedFab` with an `icon` and `"collapseOnScroll": true` transforms into an icon-only standard FAB when the body scrolls down and stays that way after scrolling stops; scrolling up expands it back to the extended FAB. This requires a vertically scrollable screen: set that frame's `length` greater than its height. Keep the FAB's right edge fixed while it retracts toward the right. Omit the field, or set it to `false`, when the extended FAB should remain extended.
+
+A `bottomNav` with `"hideOnScroll": true` slides below the screen when the body scrolls down, stays hidden at rest, and comes back on any upward scroll; a FAB floating above it moves down with it. It stays shown at the top of the body and while one of its destinations has keyboard focus, and slides over 200 ms (no animation when reduced motion is preferred). Set the frame's `length` greater than its height. Omit the field, or set it to `false`, to keep the bar visible. A `topAppBar` takes the same field and slides up off the screen instead. Navigation rails do not hide on scroll.
 
 Fields that any part may carry:
 
