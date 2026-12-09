@@ -419,3 +419,9 @@ Material 3 Expressive Screen UI is licensed under the **[MIT License](LICENSE)**
 <div align="center">
 <sub>Search terms: Material 3 Expressive, M3E, Android UI builder, Jetpack Compose UI generator, AI prompt generator for UI, Xiaomi 18 Fold simulation, 3D foldable screen, Wear OS canvas, design system canvas, Claude Code prompt builder, Cursor UI designer, Pixel style design.</sub>
 </div>
+
+<p align="center">
+  <a href="https://github.com/smartworldarafath/Material-3-Expressive-Screen-UI/releases"><img src="https://img.shields.io/github/downloads/smartworldarafath/Material-3-Expressive-Screen-UI/total?style=for-the-badge&logo=github&color=0ea5e9&label=Downloads" alt="Total Downloads" /></a>
+  <a href="https://hits.sh/github.com/smartworldarafath/Material-3-Expressive-Screen-UI/"><img src="https://hits.sh/github.com/smartworldarafath/Material-3-Expressive-Screen-UI.svg?style=for-the-badge&label=Visits&color=8b5cf6" alt="Total Visits" /></a>
+  <a href="https://github.com/smartworldarafath/Material-3-Expressive-Screen-UI/watchers"><img src="https://img.shields.io/github/watchers/smartworldarafath/Material-3-Expressive-Screen-UI?style=for-the-badge&logo=github&color=10b981&label=Watching" alt="Watching" /></a>
+</p>
